@@ -1,0 +1,749 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Apex Web Prototype - 优化移动与战斗</title>
+    <style>
+        body { margin: 0; overflow: hidden; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; user-select: none; background-color: #111; }
+        
+        /* HUD Layers */
+        #ui-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; pointer-events: none; }
+        
+        /* Crosshair */
+        #crosshair {
+            position: absolute; top: 50%; left: 50%; width: 6px; height: 6px;
+            background: rgba(255, 255, 255, 0.9); border-radius: 50%;
+            transform: translate(-50%, -50%);
+            border: 1px solid rgba(0,0,0,0.5);
+        }
+        
+        /* Health & Shield Bar (Apex Style) */
+        #status-panel {
+            position: absolute; bottom: 30px; left: 30px;
+            width: 300px;
+        }
+        .bar-container { margin-bottom: 5px; background: rgba(0,0,0,0.6); height: 12px; transform: skewX(-20deg); border: 1px solid #444; }
+        #shield-bar { width: 100%; height: 100%; background: #00bfff; transition: width 0.1s; box-shadow: 0 0 10px #00bfff; }
+        #health-bar { width: 100%; height: 100%; background: #ff3333; transition: width 0.1s; }
+        #ammo-counter {
+            position: absolute; bottom: 30px; right: 30px;
+            font-size: 40px; font-weight: 900; color: white;
+            text-shadow: 2px 2px 0 #000; font-style: italic;
+        }
+        #ammo-small { font-size: 20px; color: #ccc; }
+
+        /* Ability Icons */
+        #abilities {
+            position: absolute; bottom: 30px; left: 50%; transform: translateX(-50%);
+            display: flex; gap: 20px;
+        }
+        .ability {
+            width: 50px; height: 50px; background: rgba(0,0,0,0.5);
+            border: 2px solid #555; border-radius: 50%;
+            display: flex; align-items: center; justify-content: center;
+            color: white; font-weight: bold; position: relative;
+        }
+        .ability.ready { border-color: #ffcc00; box-shadow: 0 0 10px #ffcc00; }
+        .ability-cooldown {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(0,0,0,0.7); border-radius: 50%;
+            display: flex; align-items: center; justify-content: center;
+            font-size: 14px;
+        }
+
+        /* Damage Numbers */
+        .damage-number {
+            position: absolute; font-weight: 900; font-size: 24px;
+            text-shadow: 1px 1px 0 #000; pointer-events: none;
+            animation: floatUp 0.8s ease-out forwards;
+        }
+        @keyframes floatUp {
+            0% { opacity: 1; transform: translateY(0) scale(1); }
+            100% { opacity: 0; transform: translateY(-50px) scale(1.2); }
+        }
+
+        /* Hitmarker */
+        #hitmarker {
+            position: absolute; top: 50%; left: 50%; width: 20px; height: 20px;
+            transform: translate(-50%, -50%) rotate(45deg);
+            opacity: 0; transition: opacity 0.1s;
+        }
+        .hit-line { position: absolute; background: white; }
+        .hl-1 { width: 100%; height: 2px; top: 50%; left: 0; margin-top: -1px; }
+        .hl-2 { height: 100%; width: 2px; left: 50%; top: 0; margin-left: -1px; }
+
+        /* Start Screen */
+        #blocker {
+            position: absolute; width: 100%; height: 100%;
+            background-color: rgba(0,0,0,0.8);
+            display: flex; flex-col; justify-content: center; align-items: center;
+            color: white; z-index: 10;
+        }
+        #instructions { text-align: center; }
+        h1 { font-size: 60px; margin: 0; font-style: italic; color: #ff3333; text-transform: uppercase; }
+        kbd { background: #333; padding: 2px 6px; border-radius: 4px; border: 1px solid #555; }
+        
+        /* Speed Lines for Stim */
+        #speed-lines {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            background: radial-gradient(circle, transparent 50%, rgba(0, 255, 0, 0.2) 90%);
+            display: none; mix-blend-mode: screen;
+        }
+    </style>
+</head>
+<body>
+
+    <div id="blocker">
+        <div id="instructions">
+            <h1>APEX PROTO</h1>
+            <p>点击屏幕开始</p>
+            <p><kbd>W,A,S,D</kbd> 移动 (现在更流畅了!) | <kbd>SHIFT</kbd> 冲刺 | <kbd>C</kbd> 滑铲 (冲刺时按住)</p>
+            <p><kbd>SPACE</kbd> 跳跃 | <kbd>左键</kbd> 射击 | <kbd>R</kbd> 换弹</p>
+            <p><kbd>Q</kbd> 动力小子兴奋剂 (加速) | <kbd>Z</kbd> 投掷跳板</p>
+        </div>
+    </div>
+
+    <div id="speed-lines"></div>
+
+    <div id="ui-layer">
+        <div id="crosshair"></div>
+        <div id="hitmarker">
+            <div class="hit-line hl-1"></div>
+            <div class="hit-line hl-2"></div>
+        </div>
+
+        <div id="status-panel">
+            <div class="bar-container" style="border-color: #00bfff;">
+                <div id="shield-bar"></div>
+            </div>
+            <div class="bar-container" style="border-color: #ff3333;">
+                <div id="health-bar"></div>
+            </div>
+            <div style="color:white; font-size:12px; font-style:italic; margin-top:5px;">EVO SHIELD LVL 3</div>
+        </div>
+
+        <div id="ammo-counter">
+            <span id="ammo-clip">20</span> <span id="ammo-small">/ ∞</span>
+        </div>
+
+        <div id="abilities">
+            <div class="ability ready" id="ability-q">Q
+                <div class="ability-cooldown" id="cd-q" style="display:none;"></div>
+            </div>
+            <div class="ability ready" id="ability-z">Z
+                <div class="ability-cooldown" id="cd-z" style="display:none;"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Import Three.js as ES Modules -->
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+
+        // --- Game Config ---
+        const CONFIG = {
+            walkSpeed: 10,
+            sprintSpeed: 18,
+            stimSpeed: 28,
+            slideSpeed: 25,
+            
+            // Movement physics tuning
+            accelerationFactor: 0.15, // 影响加速和转向的平滑度
+            frictionFactor: 0.1,      // 影响停止时的滑行距离
+            
+            jumpForce: 15,
+            gravity: 30,
+            mouseSens: 0.002,
+            bulletSpeed: 200,
+            fireRate: 0.12, 
+            recoil: 0.02
+        };
+
+        // --- Audio Context ---
+        const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+        function playSound(type) {
+            if (audioCtx.state === 'suspended') audioCtx.resume();
+            const osc = audioCtx.createOscillator();
+            const gainNode = audioCtx.createGain();
+            osc.connect(gainNode);
+            gainNode.connect(audioCtx.destination);
+
+            const t = audioCtx.currentTime;
+            
+            if (type === 'shoot') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(800, t);
+                osc.frequency.exponentialRampToValueAtTime(100, t + 0.1);
+                gainNode.gain.setValueAtTime(0.1, t);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, t + 0.1);
+                osc.start(t);
+                osc.stop(t + 0.1);
+            } else if (type === 'hit') {
+                osc.type = 'triangle';
+                osc.frequency.setValueAtTime(1200, t);
+                gainNode.gain.setValueAtTime(0.1, t);
+                gainNode.gain.exponentialRampToValueAtTime(0.01, t + 0.05);
+                osc.start(t);
+                osc.stop(t + 0.05);
+            } else if (type === 'crack') {
+                // Shield break sound
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(2000, t);
+                osc.frequency.linearRampToValueAtTime(500, t + 0.3);
+                gainNode.gain.setValueAtTime(0.2, t);
+                gainNode.gain.linearRampToValueAtTime(0.01, t + 0.3);
+                osc.start(t);
+                osc.stop(t + 0.3);
+            } else if (type === 'slide') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(100, t);
+                gainNode.gain.setValueAtTime(0.05, t);
+                gainNode.gain.linearRampToValueAtTime(0, t + 0.5);
+                osc.start(t);
+                osc.stop(t + 0.5);
+            } else if (type === 'stim') {
+                osc.type = 'sawtooth';
+                osc.frequency.setValueAtTime(300, t);
+                osc.frequency.linearRampToValueAtTime(800, t + 0.5);
+                gainNode.gain.setValueAtTime(0.1, t);
+                gainNode.gain.linearRampToValueAtTime(0, t + 1.0);
+                osc.start(t);
+                osc.stop(t + 1.0);
+            } else if (type === 'jump') {
+                osc.type = 'sine';
+                osc.frequency.setValueAtTime(200, t);
+                osc.frequency.linearRampToValueAtTime(600, t + 0.2);
+                gainNode.gain.setValueAtTime(0.1, t);
+                gainNode.gain.linearRampToValueAtTime(0, t + 0.2);
+                osc.start(t);
+                osc.stop(t + 0.2);
+            }
+        }
+
+        // --- Init Scene ---
+        const scene = new THREE.Scene();
+        scene.background = new THREE.Color(0x87CEEB);
+        scene.fog = new THREE.Fog(0x87CEEB, 20, 100);
+
+        const camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+        camera.position.y = 1.7; // Eye level
+
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.shadowMap.enabled = true;
+        document.body.appendChild(renderer.domElement);
+
+        // Lighting
+        const hemiLight = new THREE.HemisphereLight(0xffffff, 0x444444, 0.6);
+        scene.add(hemiLight);
+        const dirLight = new THREE.DirectionalLight(0xffffff, 0.8);
+        dirLight.position.set(50, 100, 50);
+        dirLight.castShadow = true;
+        dirLight.shadow.camera.top = 50;
+        dirLight.shadow.camera.bottom = -50;
+        dirLight.shadow.camera.left = -50;
+        dirLight.shadow.camera.right = 50;
+        dirLight.shadow.mapSize.width = 2048;
+        dirLight.shadow.mapSize.height = 2048;
+        scene.add(dirLight);
+
+        // --- World Generation ---
+        // Ground
+        const groundGeo = new THREE.PlaneGeometry(200, 200);
+        const groundMat = new THREE.MeshStandardMaterial({ color: 0x333333, roughness: 0.8 });
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        ground.rotation.x = -Math.PI / 2;
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        // Grid helper to make speed visible
+        const gridHelper = new THREE.GridHelper(200, 50, 0x555555, 0x444444);
+        scene.add(gridHelper);
+
+        const objects = []; // Collidable objects
+        const enemies = [];
+        const pads = []; // Jump pads
+
+        // Random Crates (Cover)
+        const boxGeo = new THREE.BoxGeometry(2, 2, 2);
+        const boxMat = new THREE.MeshStandardMaterial({ color: 0x666666 });
+        
+        for (let i = 0; i < 30; i++) {
+            const box = new THREE.Mesh(boxGeo, boxMat);
+            box.position.set(
+                (Math.random() - 0.5) * 100,
+                1,
+                (Math.random() - 0.5) * 100
+            );
+            box.castShadow = true;
+            box.receiveShadow = true;
+            scene.add(box);
+            objects.push(box);
+        }
+
+        // --- Player System ---
+        const controls = new PointerLockControls(camera, document.body);
+        const instructions = document.getElementById('instructions');
+        const blocker = document.getElementById('blocker');
+
+        controls.addEventListener('lock', () => { blocker.style.display = 'none'; });
+        controls.addEventListener('unlock', () => { blocker.style.display = 'flex'; });
+        blocker.addEventListener('click', () => { controls.lock(); });
+
+        const player = {
+            velocity: new THREE.Vector3(),
+            direction: new THREE.Vector3(),
+            onGround: false,
+            canJump: false,
+            sprinting: false,
+            sliding: false,
+            crouching: false,
+            health: 100,
+            shield: 100, // Purple shield
+            ammo: 20,
+            maxAmmo: 20,
+            stimActive: false,
+            score: 0
+        };
+
+        // Inputs
+        const keyState = {};
+        document.addEventListener('keydown', (e) => {
+            keyState[e.code] = true;
+            if (e.code === 'KeyR') reload();
+            if (e.code === 'KeyQ') activateStim();
+            if (e.code === 'KeyZ') throwJumpPad();
+        });
+        document.addEventListener('keyup', (e) => {
+            keyState[e.code] = false;
+        });
+        document.addEventListener('mousedown', () => { if(controls.isLocked) shoot(); });
+
+        // --- Weapon Model with Arms (Simple) ---
+        const weaponGroup = new THREE.Group();
+        camera.add(weaponGroup);
+        
+        // Gun body
+        const gunGeo = new THREE.BoxGeometry(0.15, 0.15, 0.6);
+        const gunMat = new THREE.MeshStandardMaterial({ color: 0x222222, roughness: 0.5 });
+        const gunMesh = new THREE.Mesh(gunGeo, gunMat);
+        gunMesh.position.set(0.15, -0.2, -0.5);
+        weaponGroup.add(gunMesh);
+
+        // Arms Material
+        const armMat = new THREE.MeshStandardMaterial({ color: 0xccaea3, roughness: 0.8 }); // Skin tone
+        const armGeo = new THREE.BoxGeometry(0.1, 0.1, 0.8);
+
+        // Right arm
+        const rightArm = new THREE.Mesh(armGeo, armMat);
+        rightArm.position.set(0.35, -0.3, -0.2); 
+        rightArm.rotation.set(0.2, -0.2, 0); 
+        weaponGroup.add(rightArm);
+
+        // Left arm
+        const leftArm = new THREE.Mesh(armGeo, armMat);
+        leftArm.position.set(-0.25, -0.35, -0.3); 
+        leftArm.rotation.set(0.2, 0.3, 0.4);
+        weaponGroup.add(leftArm);
+        
+        // --- Enemy System (Training Dummies with simple Chase AI) ---
+        class Enemy {
+            constructor() {
+                // Red Capsule
+                const geo = new THREE.CapsuleGeometry(0.6, 1.8, 4, 8);
+                const mat = new THREE.MeshStandardMaterial({ color: 0xaa0000 });
+                this.mesh = new THREE.Mesh(geo, mat);
+                this.mesh.position.set((Math.random()-0.5)*80, 1.5, (Math.random()-0.5)*80);
+                this.mesh.castShadow = true;
+                scene.add(this.mesh);
+                
+                this.health = 100;
+                this.shield = 50;
+                this.isDead = false;
+                this.startPos = this.mesh.position.clone();
+                this.timeOffset = Math.random() * 100;
+                
+                enemies.push(this);
+            }
+
+            update(delta, playerPos) {
+                if(this.isDead) return;
+
+                // Simple Chase AI: Move towards player if close
+                const distance = this.mesh.position.distanceTo(playerPos);
+                const chaseSpeed = 3.5;
+
+                if (distance < 30 && distance > 2) {
+                    const dir = new THREE.Vector3().subVectors(playerPos, this.mesh.position);
+                    dir.y = 0; // Keep movement horizontal
+                    dir.normalize();
+                    this.mesh.position.add(dir.multiplyScalar(chaseSpeed * delta));
+                    this.mesh.lookAt(new THREE.Vector3(playerPos.x, this.mesh.position.y, playerPos.z));
+                }
+
+                // Simple bobbing effect for "breathing"
+                const time = Date.now() * 0.001 + this.timeOffset;
+                this.mesh.position.y = 1.5 + Math.sin(time * 2) * 0.05;
+            }
+
+            takeDamage(amount, isHeadshot, hitPoint) {
+                let damage = amount;
+                let color = '#ff3333'; // Flesh (Red)
+                
+                // Shield logic
+                if (this.shield > 0) {
+                    this.shield -= amount;
+                    color = '#00bfff'; // Shield (Blue)
+                    if (this.shield <= 0) {
+                        playSound('crack'); // Shield Crack
+                        this.shield = 0;
+                    }
+                } else {
+                    this.health -= amount;
+                }
+
+                if (isHeadshot) {
+                    damage *= 1.5;
+                    color = '#ffcc00'; // Gold/Yellow
+                }
+                
+                damage = Math.round(damage);
+                showDamageNumber(damage, hitPoint, color);
+
+                if (this.health <= 0 && !this.isDead) {
+                    this.isDead = true;
+                    scene.remove(this.mesh);
+                    // Respawn logic for training
+                    setTimeout(() => {
+                        this.health = 100;
+                        this.shield = 50;
+                        this.isDead = false;
+                        this.mesh.position.copy(this.startPos);
+                        scene.add(this.mesh);
+                    }, 3000);
+                }
+            }
+        }
+
+        // Spawn Dummies
+        for(let i=0; i<5; i++) new Enemy();
+
+        // --- Abilities ---
+        let qOnCooldown = false;
+        let zOnCooldown = false;
+
+        function activateStim() {
+            if (qOnCooldown) return;
+            player.stimActive = true;
+            player.health = Math.max(1, player.health - 10); // Take damage
+            updateHUD();
+            playSound('stim');
+            document.getElementById('speed-lines').style.display = 'block';
+            
+            // Camera FOV pulse effect
+            const baseFOV = camera.fov;
+            let fovTween = 0;
+            const effect = setInterval(() => {
+                fovTween += 0.1;
+                camera.fov = baseFOV + Math.sin(fovTween) * 10;
+                camera.updateProjectionMatrix();
+                if (fovTween > Math.PI) {
+                    clearInterval(effect);
+                    camera.fov = baseFOV;
+                    camera.updateProjectionMatrix();
+                }
+            }, 16);
+
+            // End stim
+            setTimeout(() => {
+                player.stimActive = false;
+                document.getElementById('speed-lines').style.display = 'none';
+            }, 6000); // 6s duration
+
+            // Cooldown
+            qOnCooldown = true;
+            const cdEl = document.getElementById('cd-q');
+            cdEl.style.display = 'flex';
+            document.getElementById('ability-q').classList.remove('ready');
+            let timeLeft = 10;
+            const timer = setInterval(() => {
+                timeLeft--;
+                cdEl.innerText = timeLeft;
+                if(timeLeft <= 0) {
+                    clearInterval(timer);
+                    qOnCooldown = false;
+                    cdEl.style.display = 'none';
+                    document.getElementById('ability-q').classList.add('ready');
+                }
+            }, 1000);
+        }
+
+        function throwJumpPad() {
+            if (zOnCooldown) return;
+            
+            // Spawn Pad
+            const padGeo = new THREE.CylinderGeometry(1.5, 2, 0.5, 16);
+            const padMat = new THREE.MeshStandardMaterial({ color: 0x00ff00, emissive: 0x004400 });
+            const pad = new THREE.Mesh(padGeo, padMat);
+            
+            // Place in front of player
+            const dir = new THREE.Vector3();
+            camera.getWorldDirection(dir);
+            pad.position.copy(camera.position).add(dir.multiplyScalar(3));
+            pad.position.y = 0.25;
+            
+            scene.add(pad);
+            pads.push(pad);
+
+            playSound('jump'); // reuse sound
+
+            // Cooldown
+            zOnCooldown = true;
+            const cdEl = document.getElementById('cd-z');
+            cdEl.style.display = 'flex';
+            document.getElementById('ability-z').classList.remove('ready');
+            let timeLeft = 30;
+            const timer = setInterval(() => {
+                timeLeft--;
+                cdEl.innerText = timeLeft;
+                if(timeLeft <= 0) {
+                    clearInterval(timer);
+                    zOnCooldown = false;
+                    cdEl.style.display = 'none';
+                    document.getElementById('ability-z').classList.add('ready');
+                }
+            }, 1000);
+        }
+
+        // --- Shooting & UI ---
+        const raycaster = new THREE.Raycaster();
+        let lastShot = 0;
+
+        function shoot() {
+            const now = Date.now();
+            if (now - lastShot < CONFIG.fireRate * 1000 && player.ammo > 0) return;
+            if (player.ammo <= 0) return; // Need reload
+
+            lastShot = now;
+            player.ammo--;
+            updateHUD();
+            playSound('shoot');
+
+            // Visual Recoil
+            weaponGroup.position.z += 0.2;
+            camera.rotation.x += CONFIG.recoil;
+
+            // Hitscan
+            raycaster.setFromCamera(new THREE.Vector2(0,0), camera);
+            const intersects = raycaster.intersectObjects(scene.children);
+
+            for(let i=0; i<intersects.length; i++) {
+                const hit = intersects[i];
+                // Check enemy
+                const enemy = enemies.find(e => e.mesh === hit.object);
+                if (enemy) {
+                    // Headshot logic (simple height check relative to mesh center)
+                    const isHead = hit.point.y > enemy.mesh.position.y + 0.5;
+                    enemy.takeDamage(14, isHead, hit.point);
+                    showHitmarker();
+                    break; // Stop at first enemy
+                }
+                // Check terrain (bullet hole/spark effect could go here)
+                if (hit.object !== weaponGroup) break;
+            }
+        }
+
+        function reload() {
+            if(player.ammo === player.maxAmmo) return;
+            // Simple timeout reload
+            document.getElementById('ammo-clip').innerText = '...';
+            setTimeout(() => {
+                player.ammo = player.maxAmmo;
+                updateHUD();
+            }, 1500);
+        }
+
+        function showDamageNumber(dmg, pos, color) {
+            const el = document.createElement('div');
+            el.className = 'damage-number';
+            el.style.color = color;
+            el.innerText = dmg;
+            document.body.appendChild(el);
+
+            // Project 3D pos to 2D screen
+            const vec = pos.clone();
+            vec.project(camera);
+            
+            const x = (vec.x * .5 + .5) * window.innerWidth;
+            const y = (-(vec.y * .5) + .5) * window.innerHeight;
+
+            el.style.left = `${x}px`;
+            el.style.top = `${y}px`;
+
+            setTimeout(() => el.remove(), 800);
+        }
+
+        function showHitmarker() {
+            const el = document.getElementById('hitmarker');
+            el.style.opacity = 1;
+            playSound('hit');
+            setTimeout(() => {
+                el.style.opacity = 0;
+            }, 100);
+        }
+
+        function updateHUD() {
+            document.getElementById('ammo-clip').innerText = player.ammo;
+            document.getElementById('health-bar').style.width = `${player.health}%`;
+            document.getElementById('shield-bar').style.width = `${player.shield}%`;
+        }
+
+        // --- Physics & Game Loop ---
+        const clock = new THREE.Clock();
+
+        function updatePlayer(delta) {
+            // States
+            player.sprinting = keyState['ShiftLeft'];
+            player.crouching = keyState['KeyC'];
+
+            // Slide Logic
+            if (player.crouching && player.sprinting && player.onGround && !player.sliding) {
+                player.sliding = true;
+                playSound('slide');
+                // Boost velocity forward
+                const forward = new THREE.Vector3();
+                camera.getWorldDirection(forward);
+                forward.y = 0;
+                forward.normalize();
+                // Add velocity to current momentum
+                player.velocity.add(forward.multiplyScalar(CONFIG.slideSpeed));
+                
+                // Lower camera
+                camera.position.y = 0.8; 
+            } else if ((!player.crouching || !player.onGround) && player.sliding) {
+                player.sliding = false;
+                camera.position.y = 1.7; // Stand up
+            }
+
+            // Movement Config calculation
+            let speed = player.stimActive ? CONFIG.stimSpeed : (player.sprinting ? CONFIG.sprintSpeed : CONFIG.walkSpeed);
+            if (player.sliding) speed = 0; // Sliding relies on momentum, not input speed
+
+            if (player.onGround && !player.sliding) {
+                const targetMove = new THREE.Vector3(0, 0, 0);
+                
+                // 1. Calculate the target movement vector based on keys
+                if (keyState['KeyW']) targetMove.z -= 1;
+                if (keyState['KeyS']) targetMove.z += 1;
+                if (keyState['KeyA']) targetMove.x -= 1;
+                if (keyState['KeyD']) targetMove.x += 1;
+                
+                if (targetMove.lengthSq() > 0) {
+                    targetMove.normalize();
+                    
+                    // Convert local input (targetMove) to world movement based on Camera Yaw
+                    targetMove.applyEuler(new THREE.Euler(0, camera.rotation.y, 0));
+                    
+                    // Target velocity calculation
+                    const targetX = targetMove.x * speed;
+                    const targetZ = targetMove.z * speed;
+
+                    // Use LERP for smooth acceleration/deceleration towards target velocity
+                    player.velocity.x = THREE.MathUtils.lerp(player.velocity.x, targetX, CONFIG.accelerationFactor);
+                    player.velocity.z = THREE.MathUtils.lerp(player.velocity.z, targetZ, CONFIG.accelerationFactor);
+
+                } else {
+                    // Apply smooth damping when no input is given
+                    player.velocity.x = THREE.MathUtils.lerp(player.velocity.x, 0, CONFIG.frictionFactor);
+                    player.velocity.z = THREE.MathUtils.lerp(player.velocity.z, 0, CONFIG.frictionFactor);
+                }
+            }
+
+            // Apply Gravity
+            player.velocity.y -= CONFIG.gravity * delta;
+
+            // Apply Friction (Ground only) - This acts on momentum during slide
+            if (player.onGround && player.sliding) {
+                const slideFriction = 0.05; // Less friction for sliding
+                player.velocity.x = THREE.MathUtils.lerp(player.velocity.x, 0, slideFriction);
+                player.velocity.z = THREE.MathUtils.lerp(player.velocity.z, 0, slideFriction);
+                // Stop sliding if too slow
+                if(player.velocity.length() < 2) player.sliding = false;
+            }
+
+            // Jump
+            if (keyState['Space'] && player.onGround) {
+                player.velocity.y = CONFIG.jumpForce;
+                player.onGround = false;
+                playSound('jump');
+            }
+
+            // Jump Pad Interaction
+            pads.forEach(pad => {
+                const dist = camera.position.distanceTo(pad.position);
+                if(dist < 2 && player.velocity.y <= 0) {
+                    player.velocity.y = 25;
+                    const forward = new THREE.Vector3();
+                    camera.getWorldDirection(forward);
+                    player.velocity.add(forward.multiplyScalar(20));
+                    player.onGround = false;
+                    playSound('jump');
+                }
+            });
+
+            // Apply World Velocity (using delta to make it framerate independent)
+            camera.position.x += player.velocity.x * delta;
+            camera.position.z += player.velocity.z * delta;
+            camera.position.y += player.velocity.y * delta;
+
+            // Ground Collision
+            const floorHeight = player.sliding ? 0.8 : 1.7;
+            if (camera.position.y < floorHeight) {
+                player.velocity.y = 0;
+                camera.position.y = floorHeight;
+                player.onGround = true;
+            }
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+
+            if (controls.isLocked) {
+                const delta = Math.min(clock.getDelta(), 0.1);
+                updatePlayer(delta);
+                
+                // Weapon Recoil Recovery
+                weaponGroup.position.lerp(new THREE.Vector3(0.15, 0, 0), 0.1);
+                
+                // Enemies
+                enemies.forEach(e => e.update(delta, camera.position));
+            }
+
+            renderer.render(scene, camera);
+        }
+
+        // Start
+        updateHUD();
+        animate();
+
+        // Handle Resize
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+
+    </script>
+</body>
+</html>
